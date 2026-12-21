@@ -1,4 +1,5 @@
 import Foundation
+import CoreBluetooth
 import IOKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -60,6 +61,68 @@ enum USBDiscovery {
     }
 }
 
+final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate {
+    @Published private(set) var status = "Поиск BLE ещё не запускался"
+    @Published private(set) var candidateCount = 0
+    @Published private(set) var scanning = false
+    private var manager: CBCentralManager!
+    private var candidates = Set<UUID>()
+    private var scanGeneration = 0
+
+    override init() {
+        super.init()
+        manager = CBCentralManager(delegate: self, queue: DispatchQueue.main)
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state != .poweredOn {
+            stop()
+            status = "Bluetooth недоступен: \(central.state.rawValue)"
+        } else if !scanning {
+            status = "Bluetooth готов к поиску"
+        }
+    }
+
+    func start() {
+        guard manager.state == .poweredOn else {
+            status = "Включите Bluetooth и разрешите приложению доступ к нему"
+            return
+        }
+        stop()
+        candidates.removeAll()
+        candidateCount = 0
+        scanning = true
+        status = "Пассивный поиск кандидатов Station Max (20 с)…"
+        scanGeneration += 1
+        let generation = scanGeneration
+        manager.scanForPeripherals(withServices: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.scanGeneration == generation else { return }
+            self.stop()
+            self.status = self.candidateCount == 0
+                ? "Кандидаты Station Max по BLE не обнаружены"
+                : "Кандидатов Station Max по BLE: \(self.candidateCount). Модель и совместимость не подтверждены."
+        }
+    }
+
+    func stop() {
+        if scanning { manager.stopScan() }
+        scanning = false
+        scanGeneration += 1
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+              data.count >= 3,
+              UInt16(data[0]) | (UInt16(data[1]) << 8) == 2309,
+              data[2] == 2 else { return }
+        candidates.insert(peripheral.identifier)
+        candidateCount = candidates.count
+        status = "Кандидатов Station Max по BLE: \(candidateCount). Поиск продолжается…"
+    }
+}
+
 enum ReadOnlyEngine {
     static func run(_ arguments: [String]) -> [String: Any] {
         guard let engine = Bundle.main.resourceURL?.appendingPathComponent("Engine/OpenStationEngine"),
@@ -95,6 +158,8 @@ final class DiscoveryModel: ObservableObject {
     @Published private(set) var logLines: [String] = []
     @Published private(set) var romStatus = "ROM ещё не проверен"
     @Published private(set) var inspectingROM = false
+    @Published private(set) var otaStatus = "OTA 5000000921 ещё не проверен"
+    @Published private(set) var inspectingOTA = false
     @Published private(set) var identityStatus = "Identity ещё не прочитан"
     @Published private(set) var probingIdentity = false
 
@@ -139,6 +204,24 @@ final class DiscoveryModel: ObservableObject {
                 self?.romStatus = message
                 self?.inspectingROM = false
                 self?.appendLog("Проверка ROM завершена: \(message)")
+            }
+        }
+    }
+
+    func inspectOTA(_ file: URL) {
+        guard !inspectingOTA else { return }
+        inspectingOTA = true
+        otaStatus = "Проверка OTA: размер и SHA-256…"
+        appendLog("Начата локальная проверка OTA")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let access = file.startAccessingSecurityScopedResource()
+            defer { if access { file.stopAccessingSecurityScopedResource() } }
+            let result = ReadOnlyEngine.run(["inspect-ota", "--file", file.path])
+            let message = result["message"] as? String ?? "Нет ответа Python-движка"
+            Task { @MainActor [weak self] in
+                self?.otaStatus = message
+                self?.inspectingOTA = false
+                self?.appendLog("Проверка OTA завершена: \(message)")
             }
         }
     }
@@ -190,8 +273,10 @@ final class DiscoveryModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var model = DiscoveryModel()
+    @StateObject private var ble = BLEDiscovery()
     @State private var scanTimer: Timer?
     @State private var showingROMPicker = false
+    @State private var showingOTAPicker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -227,6 +312,17 @@ struct ContentView: View {
                 .padding(.vertical, 4)
             }
 
+            GroupBox("Bluetooth") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("Найти станцию по BLE") { ble.start() }
+                        .disabled(ble.scanning)
+                    Text(ble.status)
+                    Text("Только чтение объявлений BLE; без сопряжения и передачи настроек.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             GroupBox("Совместимость") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Модель: не определена")
@@ -254,6 +350,21 @@ struct ContentView: View {
                 .padding(.vertical, 4)
             }
 
+            GroupBox("Сервисный OTA 5000000921") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Button("Выбрать OTA-архив…") { showingOTAPicker = true }
+                            .disabled(model.inspectingOTA)
+                        if model.inspectingOTA { ProgressView() }
+                    }
+                    Text(model.otaStatus)
+                    Text("Проверяется только локальный файл; на колонку он не отправляется.")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+            }
+
             Text("Журнал").font(.headline)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
@@ -268,9 +379,12 @@ struct ContentView: View {
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         }
         .padding(24)
-        .frame(minWidth: 620, minHeight: 550)
+        .frame(minWidth: 620, minHeight: 650)
         .fileImporter(isPresented: $showingROMPicker, allowedContentTypes: [.folder]) { result in
             if case .success(let folder) = result { model.inspectROM(folder) }
+        }
+        .fileImporter(isPresented: $showingOTAPicker, allowedContentTypes: [UTType(filenameExtension: "zip") ?? .data]) { result in
+            if case .success(let file) = result { model.inspectOTA(file) }
         }
         .onAppear {
             model.scan()
@@ -281,6 +395,7 @@ struct ContentView: View {
         .onDisappear {
             scanTimer?.invalidate()
             scanTimer = nil
+            ble.stop()
         }
     }
 }

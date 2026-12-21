@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import bridge
 import usb_identity
+import ota_archive
 
 
 class BridgeTests(unittest.TestCase):
@@ -14,7 +15,7 @@ class BridgeTests(unittest.TestCase):
         with patch("builtins.print") as output:
             self.assertEqual(bridge.main(["capabilities"]), 0)
         payload = json.loads(output.call_args.args[0])
-        self.assertEqual(payload["operations"], ["capabilities", "inspect-rom", "probe-usb"])
+        self.assertEqual(payload["operations"], ["capabilities", "inspect-rom", "inspect-ota", "probe-usb"])
         self.assertEqual(payload["device_compatibility"], "unknown")
 
     def test_inspect_rom_checks_hash_and_base_without_usb(self):
@@ -72,6 +73,20 @@ class BridgeTests(unittest.TestCase):
         identity = usb_identity.evaluate_identity(bytes([3, 2, 0, 0, 7, 0, 0, 0]), engine.classify_usb_id)
         self.assertEqual(identity["mode"], "unknown")
         self.assertFalse(identity["install_allowed"])
+
+    def test_ota_archive_requires_pinned_size_and_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "5000000921.zip"
+            archive.write_bytes(b"verified example")
+            with patch.object(ota_archive, "EXPECTED_SIZE", archive.stat().st_size), \
+                 patch.object(ota_archive, "EXPECTED_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest()):
+                self.assertEqual(ota_archive.inspect(archive)["device_compatibility"], "unknown")
+                archive.write_bytes(b"changed example!")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    ota_archive.inspect(archive)
+                archive.write_bytes(b"short")
+                with self.assertRaisesRegex(ValueError, "Размер OTA"):
+                    ota_archive.inspect(archive)
 
 
 if __name__ == "__main__":

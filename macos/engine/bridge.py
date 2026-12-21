@@ -14,6 +14,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import usb_identity
+import ota_archive
 
 
 def load_upstream_engine():
@@ -72,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     subparsers.add_parser("probe-usb")
     inspect = subparsers.add_parser("inspect-rom")
     inspect.add_argument("--rom-dir", required=True, type=Path)
+    ota = subparsers.add_parser("inspect-ota")
+    ota.add_argument("--file", required=True, type=Path)
     args = parser.parse_args(argv)
 
     try:
@@ -81,12 +84,14 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": True,
                 "operation": "capabilities",
                 "protocol_version": 1,
-                "operations": ["capabilities", "inspect-rom", "probe-usb"],
+                "operations": ["capabilities", "inspect-rom", "inspect-ota", "probe-usb"],
                 "pinned_rom_version": engine.PINNED_ROM_VERSION,
                 "device_compatibility": "unknown",
             }
         elif args.operation == "probe-usb":
             result = probe_usb()
+        elif args.operation == "inspect-ota":
+            result = ota_archive.inspect(args.file)
         else:
             result = inspect_rom(args.rom_dir)
         status = 0
