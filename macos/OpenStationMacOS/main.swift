@@ -62,17 +62,13 @@ enum USBDiscovery {
 
 enum ReadOnlyEngine {
     static func run(_ arguments: [String]) -> [String: Any] {
-        guard let script = Bundle.main.resourceURL?.appendingPathComponent("engine/bridge.py"),
-              FileManager.default.fileExists(atPath: script.path) else {
-            return ["message": "Python-движок не включён в эту сборку."]
-        }
-        let python = URL(fileURLWithPath: "/usr/bin/python3")
-        guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            return ["message": "Python 3 не найден. Установите Xcode Command Line Tools для этой сборки разработки."]
+        guard let engine = Bundle.main.resourceURL?.appendingPathComponent("Engine/OpenStationEngine"),
+              FileManager.default.isExecutableFile(atPath: engine.path) else {
+            return ["message": "Автономный диагностический движок не включён в эту сборку."]
         }
         let process = Process()
-        process.executableURL = python
-        process.arguments = ["-I", script.path] + arguments
+        process.executableURL = engine
+        process.arguments = arguments
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardOutput = stdout

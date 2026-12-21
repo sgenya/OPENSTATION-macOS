@@ -4,11 +4,29 @@ set -euo pipefail
 script_dir="${0:A:h}"
 output_dir="${1:-${script_dir}/build}"
 app_dir="${output_dir}/OpenStationMacOS.app"
+python="${PYINSTALLER_PYTHON:-${script_dir}/.venv/bin/python}"
 
+if [[ ! -x "${python}" ]] || ! "${python}" -c 'import PyInstaller' >/dev/null 2>&1; then
+  echo "Установите зависимости сборки: python3 -m venv macos/.venv && macos/.venv/bin/pip install -r macos/requirements-build.txt" >&2
+  exit 1
+fi
+
+rm -rf "${app_dir}"
 mkdir -p "${app_dir}/Contents/MacOS"
-mkdir -p "${app_dir}/Contents/Resources/engine"
+mkdir -p "${app_dir}/Contents/Resources"
 mkdir -p "${app_dir}/Contents/Frameworks"
 mkdir -p "${output_dir}/module-cache"
+
+PYINSTALLER_CONFIG_DIR="${output_dir}/python-cache" "${python}" -m PyInstaller \
+  --noconfirm --clean --onedir --console --target-arch arm64 \
+  --name OpenStationEngine \
+  --distpath "${output_dir}/python-dist" \
+  --workpath "${output_dir}/python-work" \
+  --specpath "${output_dir}/python-spec" \
+  --paths "${script_dir}/../service_flash" \
+  --hidden-import flash_service \
+  "${script_dir}/engine/bridge.py" >/dev/null
+cp -R "${output_dir}/python-dist/OpenStationEngine" "${app_dir}/Contents/Resources/Engine"
 
 # Some CLT installations pair a newer Swift compiler with an older default SDK.
 # Use the compatible 15.4 SDK on those installations when it is present.
@@ -23,9 +41,6 @@ xcrun swiftc -O -parse-as-library -module-cache-path "${output_dir}/module-cache
   "${script_dir}/OpenStationMacOS/main.swift" \
   -o "${app_dir}/Contents/MacOS/OpenStationMacOS"
 
-cp "${script_dir}/engine/bridge.py" "${app_dir}/Contents/Resources/engine/bridge.py"
-cp "${script_dir}/engine/usb_identity.py" "${app_dir}/Contents/Resources/engine/usb_identity.py"
-cp "${script_dir}/../service_flash/flash_service.py" "${app_dir}/Contents/Resources/engine/flash_service.py"
 libusb_source="/opt/homebrew/opt/libusb/lib/libusb-1.0.dylib"
 if [[ ! -f "${libusb_source}" ]]; then
   echo "Для сборки диагностики Identity установите нативную libusb: brew install libusb" >&2
@@ -44,8 +59,8 @@ cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>OpenStation macOS</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>0.4.0</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

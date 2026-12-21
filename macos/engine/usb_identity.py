@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 from pathlib import Path
+import sys
 
 
 VENDOR_ID = 0x1B8E
@@ -38,7 +39,9 @@ class DeviceDescriptor(ctypes.Structure):
 
 def load_libusb():
     bundled = Path(__file__).resolve().parents[2] / "Frameworks" / "libusb-1.0.dylib"
+    frozen_bundle = Path(sys.executable).resolve().parents[2] / "Frameworks" / "libusb-1.0.dylib"
     candidates = [
+        str(frozen_bundle) if getattr(sys, "frozen", False) else None,
         str(bundled),
         ctypes.util.find_library("usb-1.0"),
         "/opt/homebrew/opt/libusb/lib/libusb-1.0.dylib",

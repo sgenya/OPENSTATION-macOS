@@ -17,6 +17,9 @@ import usb_identity
 
 
 def load_upstream_engine():
+    if getattr(sys, "frozen", False):
+        import flash_service
+        return flash_service
     bundled = Path(__file__).with_name("flash_service.py")
     source = bundled if bundled.is_file() else Path(__file__).resolve().parents[2] / "service_flash" / "flash_service.py"
     spec = importlib.util.spec_from_file_location("openstation_flash_service_read_only", source)
