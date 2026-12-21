@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import bridge
+import usb_identity
 
 
 class BridgeTests(unittest.TestCase):
@@ -13,7 +14,7 @@ class BridgeTests(unittest.TestCase):
         with patch("builtins.print") as output:
             self.assertEqual(bridge.main(["capabilities"]), 0)
         payload = json.loads(output.call_args.args[0])
-        self.assertEqual(payload["operations"], ["capabilities", "inspect-rom"])
+        self.assertEqual(payload["operations"], ["capabilities", "inspect-rom", "probe-usb"])
         self.assertEqual(payload["device_compatibility"], "unknown")
 
     def test_inspect_rom_checks_hash_and_base_without_usb(self):
@@ -53,6 +54,24 @@ class BridgeTests(unittest.TestCase):
                 (folder / "rom_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
                 with self.assertRaisesRegex(RuntimeError, "закреплёнными"):
                     bridge.inspect_rom(folder)
+
+    def test_locked_bootrom_is_diagnostic_only(self):
+        class FakeTransport:
+            def identify_one(self):
+                return bytes([3, 2, 0, 0, 1, 0, 0, 0])
+
+        result = bridge.probe_usb(FakeTransport())
+        identity = result["identity"]
+        self.assertEqual(identity["mode"], "bootrom")
+        self.assertTrue(identity["password_blocked"])
+        self.assertFalse(identity["install_allowed"])
+        self.assertEqual(result["device_compatibility"], "unknown")
+
+    def test_unknown_password_flags_do_not_allow_install(self):
+        engine = bridge.load_upstream_engine()
+        identity = usb_identity.evaluate_identity(bytes([3, 2, 0, 0, 7, 0, 0, 0]), engine.classify_usb_id)
+        self.assertEqual(identity["mode"], "unknown")
+        self.assertFalse(identity["install_allowed"])
 
 
 if __name__ == "__main__":

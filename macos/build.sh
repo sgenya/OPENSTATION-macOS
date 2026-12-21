@@ -7,6 +7,7 @@ app_dir="${output_dir}/OpenStationMacOS.app"
 
 mkdir -p "${app_dir}/Contents/MacOS"
 mkdir -p "${app_dir}/Contents/Resources/engine"
+mkdir -p "${app_dir}/Contents/Frameworks"
 mkdir -p "${output_dir}/module-cache"
 
 # Some CLT installations pair a newer Swift compiler with an older default SDK.
@@ -23,7 +24,15 @@ xcrun swiftc -O -parse-as-library -module-cache-path "${output_dir}/module-cache
   -o "${app_dir}/Contents/MacOS/OpenStationMacOS"
 
 cp "${script_dir}/engine/bridge.py" "${app_dir}/Contents/Resources/engine/bridge.py"
+cp "${script_dir}/engine/usb_identity.py" "${app_dir}/Contents/Resources/engine/usb_identity.py"
 cp "${script_dir}/../service_flash/flash_service.py" "${app_dir}/Contents/Resources/engine/flash_service.py"
+libusb_source="/opt/homebrew/opt/libusb/lib/libusb-1.0.dylib"
+if [[ ! -f "${libusb_source}" ]]; then
+  echo "Для сборки диагностики Identity установите нативную libusb: brew install libusb" >&2
+  exit 1
+fi
+cp "${libusb_source}" "${app_dir}/Contents/Frameworks/libusb-1.0.dylib"
+cp "${script_dir}/../service_flash/Drivers/LIBUSB-LICENSE.txt" "${app_dir}/Contents/Resources/LIBUSB-LICENSE.txt"
 
 cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,8 +44,8 @@ cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>OpenStation macOS</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

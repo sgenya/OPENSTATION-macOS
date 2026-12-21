@@ -12,6 +12,9 @@ import json
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import usb_identity
+
 
 def load_upstream_engine():
     bundled = Path(__file__).with_name("flash_service.py")
@@ -46,10 +49,24 @@ def inspect_rom(folder: Path) -> dict:
     }
 
 
+def probe_usb(transport=None) -> dict:
+    engine = load_upstream_engine()
+    raw = (transport or usb_identity.LibUSBTransport()).identify_one()
+    identity = usb_identity.evaluate_identity(raw, engine.classify_usb_id)
+    return {
+        "ok": True,
+        "operation": "probe-usb",
+        "identity": identity,
+        "device_compatibility": "unknown",
+        "message": "Identity прочитан без команд записи. Модель и совместимость прошивки не подтверждены.",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OpenStation macOS read-only bridge")
     subparsers = parser.add_subparsers(dest="operation", required=True)
     subparsers.add_parser("capabilities")
+    subparsers.add_parser("probe-usb")
     inspect = subparsers.add_parser("inspect-rom")
     inspect.add_argument("--rom-dir", required=True, type=Path)
     args = parser.parse_args(argv)
@@ -61,10 +78,12 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": True,
                 "operation": "capabilities",
                 "protocol_version": 1,
-                "operations": ["capabilities", "inspect-rom"],
+                "operations": ["capabilities", "inspect-rom", "probe-usb"],
                 "pinned_rom_version": engine.PINNED_ROM_VERSION,
                 "device_compatibility": "unknown",
             }
+        elif args.operation == "probe-usb":
+            result = probe_usb()
         else:
             result = inspect_rom(args.rom_dir)
         status = 0

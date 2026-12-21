@@ -60,19 +60,19 @@ enum USBDiscovery {
     }
 }
 
-enum ROMInspector {
-    static func inspect(_ folder: URL) -> String {
+enum ReadOnlyEngine {
+    static func run(_ arguments: [String]) -> [String: Any] {
         guard let script = Bundle.main.resourceURL?.appendingPathComponent("engine/bridge.py"),
               FileManager.default.fileExists(atPath: script.path) else {
-            return "Python-движок не включён в эту сборку."
+            return ["message": "Python-движок не включён в эту сборку."]
         }
         let python = URL(fileURLWithPath: "/usr/bin/python3")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            return "Python 3 не найден. Установите Xcode Command Line Tools для этой сборки разработки."
+            return ["message": "Python 3 не найден. Установите Xcode Command Line Tools для этой сборки разработки."]
         }
         let process = Process()
         process.executableURL = python
-        process.arguments = ["-I", script.path, "inspect-rom", "--rom-dir", folder.path]
+        process.arguments = ["-I", script.path] + arguments
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardOutput = stdout
@@ -82,12 +82,11 @@ enum ROMInspector {
             let data = stdout.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             guard
-                let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let message = result["message"] as? String
-            else { return "Python-движок вернул некорректный ответ." }
-            return message
+                let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return ["message": "Python-движок вернул некорректный ответ."] }
+            return result
         } catch {
-            return "Не удалось запустить Python-движок: \(error.localizedDescription)"
+            return ["message": "Не удалось запустить Python-движок: \(error.localizedDescription)"]
         }
     }
 }
@@ -100,6 +99,8 @@ final class DiscoveryModel: ObservableObject {
     @Published private(set) var logLines: [String] = []
     @Published private(set) var romStatus = "ROM ещё не проверен"
     @Published private(set) var inspectingROM = false
+    @Published private(set) var identityStatus = "Identity ещё не прочитан"
+    @Published private(set) var probingIdentity = false
 
     private var previousCount: Int?
     private let logURL: URL = {
@@ -117,6 +118,7 @@ final class DiscoveryModel: ObservableObject {
             lastScan = Date()
             if previousCount != count {
                 appendLog(count == 0 ? "Amlogic WorldCup не обнаружен" : "Amlogic WorldCup обнаружен: \(count) устройство(а)")
+                identityStatus = "Identity ещё не прочитан"
             }
             previousCount = count
         } catch {
@@ -135,11 +137,36 @@ final class DiscoveryModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let access = folder.startAccessingSecurityScopedResource()
             defer { if access { folder.stopAccessingSecurityScopedResource() } }
-            let result = ROMInspector.inspect(folder)
+            let result = ReadOnlyEngine.run(["inspect-rom", "--rom-dir", folder.path])
+            let message = result["message"] as? String ?? "Нет ответа Python-движка"
             Task { @MainActor [weak self] in
-                self?.romStatus = result
+                self?.romStatus = message
                 self?.inspectingROM = false
-                self?.appendLog("Проверка ROM завершена: \(result)")
+                self?.appendLog("Проверка ROM завершена: \(message)")
+            }
+        }
+    }
+
+    func probeIdentity() {
+        guard deviceCount == 1, !probingIdentity else { return }
+        probingIdentity = true
+        identityStatus = "Чтение Identity…"
+        appendLog("Начат явный запрос Identity (USB IN)")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = ReadOnlyEngine.run(["probe-usb"])
+            var message = result["message"] as? String ?? "Нет ответа Python-движка"
+            if let identity = result["identity"] as? [String: Any] {
+                let mode = identity["mode"] as? String ?? "unknown"
+                if identity["password_blocked"] as? Bool == true {
+                    message = "BootROM: пароль требуется, Password OK=0. USB-прошивка заблокирована."
+                } else {
+                    message = "Режим: \(mode). Модель и совместимость не подтверждены."
+                }
+            }
+            Task { @MainActor [weak self] in
+                self?.identityStatus = message
+                self?.probingIdentity = false
+                self?.appendLog("Identity: \(message)")
             }
         }
     }
@@ -186,6 +213,14 @@ struct ContentView: View {
                     )
                     Text("USB ID 1B8E:C003 не подтверждает модель станции или совместимость прошивки.")
                         .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Прочитать Identity") { model.probeIdentity() }
+                            .disabled(model.deviceCount != 1 || model.probingIdentity)
+                        if model.probingIdentity { ProgressView() }
+                    }
+                    Text(model.identityStatus)
+                    Text("Запрос выполняется только по нажатию; без изменения конфигурации USB.")
+                        .font(.caption).foregroundStyle(.secondary)
                     if let error = model.lastError { Text(error).foregroundStyle(.red) }
                     if let date = model.lastScan {
                         Text("Последняя проверка: \(date.formatted(date: .numeric, time: .standard))")
