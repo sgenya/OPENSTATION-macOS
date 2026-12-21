@@ -1,6 +1,7 @@
 import Foundation
 import IOKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private let amlogicVendorID: UInt16 = 0x1B8E
 private let worldCupProductID: UInt16 = 0xC003
@@ -59,12 +60,46 @@ enum USBDiscovery {
     }
 }
 
+enum ROMInspector {
+    static func inspect(_ folder: URL) -> String {
+        guard let script = Bundle.main.resourceURL?.appendingPathComponent("engine/bridge.py"),
+              FileManager.default.fileExists(atPath: script.path) else {
+            return "Python-движок не включён в эту сборку."
+        }
+        let python = URL(fileURLWithPath: "/usr/bin/python3")
+        guard FileManager.default.isExecutableFile(atPath: python.path) else {
+            return "Python 3 не найден. Установите Xcode Command Line Tools для этой сборки разработки."
+        }
+        let process = Process()
+        process.executableURL = python
+        process.arguments = ["-I", script.path, "inspect-rom", "--rom-dir", folder.path]
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        do {
+            try process.run()
+            let data = stdout.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard
+                let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let message = result["message"] as? String
+            else { return "Python-движок вернул некорректный ответ." }
+            return message
+        } catch {
+            return "Не удалось запустить Python-движок: \(error.localizedDescription)"
+        }
+    }
+}
+
 @MainActor
 final class DiscoveryModel: ObservableObject {
     @Published private(set) var deviceCount = 0
     @Published private(set) var lastError: String?
     @Published private(set) var lastScan: Date?
     @Published private(set) var logLines: [String] = []
+    @Published private(set) var romStatus = "ROM ещё не проверен"
+    @Published private(set) var inspectingROM = false
 
     private var previousCount: Int?
     private let logURL: URL = {
@@ -92,6 +127,23 @@ final class DiscoveryModel: ObservableObject {
         }
     }
 
+    func inspectROM(_ folder: URL) {
+        guard !inspectingROM else { return }
+        inspectingROM = true
+        romStatus = "Проверка ROM: размеры и SHA-256…"
+        appendLog("Начата локальная проверка ROM")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let access = folder.startAccessingSecurityScopedResource()
+            defer { if access { folder.stopAccessingSecurityScopedResource() } }
+            let result = ROMInspector.inspect(folder)
+            Task { @MainActor [weak self] in
+                self?.romStatus = result
+                self?.inspectingROM = false
+                self?.appendLog("Проверка ROM завершена: \(result)")
+            }
+        }
+    }
+
     private func appendLog(_ message: String) {
         let line = "\(Date().formatted(date: .numeric, time: .standard))  \(message)"
         logLines.append(line)
@@ -116,6 +168,7 @@ final class DiscoveryModel: ObservableObject {
 struct ContentView: View {
     @StateObject private var model = DiscoveryModel()
     @State private var scanTimer: Timer?
+    @State private var showingROMPicker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -155,6 +208,21 @@ struct ContentView: View {
                 .padding(.vertical, 4)
             }
 
+            GroupBox("ROM") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Button("Выбрать папку ROM…") { showingROMPicker = true }
+                            .disabled(model.inspectingROM)
+                        if model.inspectingROM { ProgressView() }
+                    }
+                    Text(model.romStatus)
+                    Text("Проверка файлов не подтверждает совместимость с подключённой станцией.")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+            }
+
             Text("Журнал").font(.headline)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
@@ -169,7 +237,10 @@ struct ContentView: View {
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         }
         .padding(24)
-        .frame(minWidth: 620, minHeight: 470)
+        .frame(minWidth: 620, minHeight: 550)
+        .fileImporter(isPresented: $showingROMPicker, allowedContentTypes: [.folder]) { result in
+            if case .success(let folder) = result { model.inspectROM(folder) }
+        }
         .onAppear {
             model.scan()
             scanTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
