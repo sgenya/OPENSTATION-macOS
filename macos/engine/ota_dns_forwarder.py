@@ -80,9 +80,14 @@ def resolve(query: bytes, answer_ip: str, upstream: tuple[str, int], *, tcp: boo
         return HEADER.pack(transaction, error_flags, 1, 0, 0, 0) + query[12:end]
 
 
+def _client_allowed(server: socketserver.BaseServer, source: str) -> bool:
+    allowed = server.allowed_client
+    return allowed is None or ipaddress.ip_address(source.split("%", 1)[0]) == ipaddress.ip_address(allowed)
+
+
 class _UDPHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
-        if self.server.allowed_client and self.client_address[0] != self.server.allowed_client:
+        if not _client_allowed(self.server, self.client_address[0]):
             return
         packet, socket = self.request
         response = resolve(packet, self.server.answer_ip, self.server.upstream)
@@ -91,7 +96,7 @@ class _UDPHandler(socketserver.BaseRequestHandler):
 
 class _TCPHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
-        if self.server.allowed_client and self.client_address[0] != self.server.allowed_client:
+        if not _client_allowed(self.server, self.client_address[0]):
             return
         self.request.settimeout(4.0)
         try:
