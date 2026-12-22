@@ -409,6 +409,8 @@ struct ContentView: View {
                     Text(ble.status)
                     Text("Только поиск, перечень сервиса и чтение deviceId; без передачи настроек.")
                         .font(.caption).foregroundStyle(.secondary)
+                    Text("Передача Wi-Fi станет доступна после проверки устройства и отдельного подтверждения.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

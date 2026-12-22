@@ -15,6 +15,20 @@ struct BLEWireTests {
             _ = try BLEWire.frames(payload: payload, attMTU: 8)
             fatalError("small MTU accepted")
         } catch BLEWireError.mtuTooSmall {}
+        var queue = try BLEFrameQueue(payload: payload, maximumWriteLength: 20)
+        let first = try queue.next()
+        precondition(first == frames[0])
+        do {
+            _ = try queue.next()
+            fatalError("second frame sent without ACK")
+        } catch BLETransferError.invalidState {}
+        let second = try queue.acknowledge()
+        let third = try queue.acknowledge()
+        let done = try queue.acknowledge()
+        precondition(second == frames[1])
+        precondition(third == frames[2])
+        precondition(done == nil)
+        precondition(queue.complete)
         print("BLE wire tests passed")
     }
 }
