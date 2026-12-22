@@ -61,13 +61,20 @@ enum USBDiscovery {
     }
 }
 
-final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate {
+final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published private(set) var status = "Поиск BLE ещё не запускался"
     @Published private(set) var candidateCount = 0
     @Published private(set) var scanning = false
+    @Published private(set) var probing = false
     private var manager: CBCentralManager!
-    private var candidates = Set<UUID>()
+    private var candidates = [UUID: CBPeripheral]()
+    private var target: CBPeripheral?
     private var scanGeneration = 0
+    private var probeGeneration = 0
+    private let configurationService = CBUUID(string: "664578b6-c390-42d8-956e-c1ae8b646436")
+    private let connectCharacteristic = CBUUID(string: "f25d4a0d-6266-4254-943e-3e20606f2fa6")
+    private let statusCharacteristic = CBUUID(string: "9879f69f-510f-4a0c-b500-79de90342997")
+    private let deviceIDCharacteristic = CBUUID(string: "4276d829-46ce-4ce9-9f30-30dbb9a43724")
 
     override init() {
         super.init()
@@ -77,6 +84,7 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state != .poweredOn {
             stop()
+            if probing { finishProbe("Bluetooth стал недоступен во время чтения") }
             status = "Bluetooth недоступен: \(central.state.rawValue)"
         } else if !scanning {
             status = "Bluetooth готов к поиску"
@@ -84,6 +92,7 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate {
     }
 
     func start() {
+        guard !probing else { return }
         guard manager.state == .poweredOn else {
             status = "Включите Bluetooth и разрешите приложению доступ к нему"
             return
@@ -111,13 +120,92 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate {
         scanGeneration += 1
     }
 
+    func probeService() {
+        guard !scanning, !probing, candidates.count == 1,
+              let peripheral = candidates.values.first else { return }
+        probing = true
+        target = peripheral
+        peripheral.delegate = self
+        probeGeneration += 1
+        let generation = probeGeneration
+        status = "Подключение для чтения BLE-сервиса…"
+        manager.connect(peripheral)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            guard let self, self.probing, self.probeGeneration == generation else { return }
+            self.finishProbe("Чтение BLE-сервиса превысило 12 с")
+        }
+    }
+
+    private func finishProbe(_ message: String) {
+        status = message
+        probing = false
+        probeGeneration += 1
+        if let target {
+            manager.cancelPeripheralConnection(target)
+        }
+        target = nil
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard probing, peripheral == target else { return }
+        status = "Чтение списка BLE-сервисов…"
+        peripheral.discoverServices([configurationService])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard probing, peripheral == target else { return }
+        finishProbe("Не удалось подключиться для чтения BLE-сервиса")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard probing, peripheral == target else { return }
+        finishProbe("BLE-соединение завершилось до чтения сервиса")
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard probing, peripheral == target else { return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == configurationService }) else {
+            finishProbe("Сервис настройки Station Max не обнаружен")
+            return
+        }
+        peripheral.discoverCharacteristics([connectCharacteristic, statusCharacteristic, deviceIDCharacteristic], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard probing, peripheral == target else { return }
+        guard error == nil, let characteristics = service.characteristics else {
+            finishProbe("Не удалось прочитать характеристики BLE-сервиса")
+            return
+        }
+        let uuids = Set(characteristics.map(\.uuid))
+        guard uuids.contains(connectCharacteristic), uuids.contains(statusCharacteristic) else {
+            finishProbe("BLE-сервис неполный; совместимость не подтверждена")
+            return
+        }
+        guard let identity = characteristics.first(where: { $0.uuid == deviceIDCharacteristic && $0.properties.contains(.read) }) else {
+            finishProbe("BLE-сервис найден; deviceId недоступен для чтения. Модель не подтверждена")
+            return
+        }
+        status = "BLE-сервис найден; читаю deviceId без записи…"
+        peripheral.readValue(for: identity)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard probing, peripheral == target, characteristic.uuid == deviceIDCharacteristic else { return }
+        guard error == nil, let value = characteristic.value, !value.isEmpty else {
+            finishProbe("BLE-сервис найден; deviceId прочитать не удалось")
+            return
+        }
+        finishProbe("BLE-сервис найден; deviceId получен (\(value.count) байт, значение скрыто). Совместимость не подтверждена")
+    }
+
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
               data.count >= 3,
               UInt16(data[0]) | (UInt16(data[1]) << 8) == 2309,
               data[2] == 2 else { return }
-        candidates.insert(peripheral.identifier)
+        candidates[peripheral.identifier] = peripheral
         candidateCount = candidates.count
         status = "Кандидатов Station Max по BLE: \(candidateCount). Поиск продолжается…"
     }
@@ -315,9 +403,11 @@ struct ContentView: View {
             GroupBox("Bluetooth") {
                 VStack(alignment: .leading, spacing: 8) {
                     Button("Найти станцию по BLE") { ble.start() }
-                        .disabled(ble.scanning)
+                        .disabled(ble.scanning || ble.probing)
+                    Button("Прочитать BLE-сервис") { ble.probeService() }
+                        .disabled(ble.scanning || ble.probing || ble.candidateCount != 1)
                     Text(ble.status)
-                    Text("Только чтение объявлений BLE; без сопряжения и передачи настроек.")
+                    Text("Только поиск, перечень сервиса и чтение deviceId; без передачи настроек.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -28,12 +28,12 @@ PYINSTALLER_CONFIG_DIR="${output_dir}/python-cache" "${python}" -m PyInstaller \
   "${script_dir}/engine/bridge.py" >/dev/null
 cp -R "${output_dir}/python-dist/OpenStationEngine" "${app_dir}/Contents/Resources/Engine"
 
-# Some CLT installations pair a newer Swift compiler with an older default SDK.
-# Use the compatible 15.4 SDK on those installations when it is present.
+# This CLT installation pairs Swift 6.3.3 with the macOS 26 SDK. The 26.5
+# and 15.4 SDKs fail module compatibility checks with this compiler.
 sdk_args=()
-older_sdk="/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk"
-if [[ -d "${older_sdk}" ]]; then
-  sdk_args=(-sdk "${older_sdk}")
+compatible_sdk="${MACOS_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk}"
+if [[ -d "${compatible_sdk}" ]]; then
+  sdk_args=(-sdk "${compatible_sdk}")
 fi
 
 xcrun swiftc -O -parse-as-library -module-cache-path "${output_dir}/module-cache" "${sdk_args[@]}" \
@@ -60,8 +60,8 @@ cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>OpenStation macOS</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.5.1</string>
-  <key>CFBundleVersion</key><string>6</string>
+  <key>CFBundleShortVersionString</key><string>0.6.0</string>
+  <key>CFBundleVersion</key><string>7</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>Поиск станции по объявлениям Bluetooth без подключения и изменения устройства.</string>
   <key>NSHighResolutionCapable</key><true/>
