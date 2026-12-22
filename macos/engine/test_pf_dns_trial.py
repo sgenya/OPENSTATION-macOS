@@ -1,0 +1,71 @@
+import unittest
+from unittest.mock import patch
+
+from pf_dns_trial import ANCHOR, PFCTL, preflight, trial
+
+
+class PfDnsTrialTests(unittest.TestCase):
+    def test_preflight_validates_empty_anchor_and_proxy(self):
+        calls = []
+
+        def run(*args, input_text=None):
+            calls.append((args, input_text))
+            if args[1:] == ("getifaddr", "bridge100"):
+                return "192.168.2.1"
+            if args[-2:] == ("-s", "info"):
+                return "Status: Enabled"
+            if args[-2:] == ("-s", "nat") and "-a" not in args:
+                return 'rdr-anchor "com.apple/*" all'
+            return ""
+
+        with patch("pf_dns_trial.socket.create_connection") as connect:
+            rule = preflight("192.168.2.3", "192.168.2.1", 5355, run)
+        self.assertIn("from 192.168.2.3 to 192.168.2.1", rule)
+        connect.assert_called_once_with(("192.168.2.1", 5355), timeout=2)
+        self.assertEqual(calls[-1][0], (PFCTL, "-n", "-a", ANCHOR, "-f", "-"))
+        self.assertEqual(calls[-1][1], rule)
+
+    def test_preflight_rejects_existing_anchor_content(self):
+        def run(*args, input_text=None):
+            if args[1:] == ("getifaddr", "bridge100"):
+                return "192.168.2.1"
+            if args[-2:] == ("-s", "info"):
+                return "Status: Enabled"
+            if "-a" not in args:
+                return 'rdr-anchor "com.apple/*" all'
+            return "existing rule"
+
+        with self.assertRaises(RuntimeError):
+            preflight("192.168.2.3", "192.168.2.1", 5355, run)
+
+    def test_trial_removes_only_own_anchor_on_interrupt(self):
+        calls = []
+
+        def run(*args, input_text=None):
+            calls.append(args)
+            return ""
+
+        def stop(_):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            trial("test rule", 30, run, stop)
+        self.assertEqual(calls[0], (PFCTL, "-a", ANCHOR, "-f", "-"))
+        self.assertEqual(calls[-1], (PFCTL, "-a", ANCHOR, "-F", "all"))
+
+    def test_trial_removes_anchor_after_failed_load(self):
+        calls = []
+
+        def run(*args, input_text=None):
+            calls.append(args)
+            if "-f" in args:
+                raise RuntimeError("load failed")
+            return ""
+
+        with self.assertRaises(RuntimeError):
+            trial("test rule", 30, run)
+        self.assertEqual(calls[-1], (PFCTL, "-a", ANCHOR, "-F", "all"))
+
+
+if __name__ == "__main__":
+    unittest.main()
