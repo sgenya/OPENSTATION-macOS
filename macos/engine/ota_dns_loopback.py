@@ -20,11 +20,13 @@ class InvalidQuery(ValueError):
     pass
 
 
-def _question(packet: bytes) -> tuple[str, int, int, int]:
+def _question(packet: bytes, *, response: bool = False) -> tuple[str, int, int, int]:
     if len(packet) < HEADER.size:
         raise InvalidQuery("short header")
     _, flags, count, answers, authorities, additionals = HEADER.unpack_from(packet)
-    if flags & 0x8000 or flags & 0x7800 or count != 1 or answers or authorities or additionals > 1:
+    if bool(flags & 0x8000) != response or flags & 0x7800 or count != 1:
+        raise InvalidQuery("unsupported DNS query")
+    if not response and (answers or authorities or additionals > 1):
         raise InvalidQuery("unsupported DNS query")
     offset = HEADER.size
     labels: list[str] = []
@@ -47,6 +49,8 @@ def _question(packet: bytes) -> tuple[str, int, int, int]:
     qtype, qclass = QUESTION_TRAILER.unpack_from(packet, offset)
     offset += QUESTION_TRAILER.size
     question_end = offset
+    if response:
+        return ".".join(labels).lower(), qtype, qclass, question_end
     if additionals:
         # A regular EDNS OPT record may follow the question; it is not echoed.
         if offset + 11 > len(packet) or packet[offset] != 0:
