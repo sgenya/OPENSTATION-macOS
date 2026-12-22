@@ -1,8 +1,8 @@
-"""Loopback-only DNS forwarder prototype for the macOS OTA network path.
+"""Short-lived DNS forwarder prototype for the macOS OTA network path.
 
 Quasar A/AAAA answers use the local fixture. Every other valid query goes to
-an explicitly selected upstream DNS server. This module does not configure
-DHCP, PF, system DNS or the station, and it never binds to a LAN interface.
+an explicitly selected upstream DNS server. LAN binding requires an explicit
+client IP. This module does not configure DHCP, PF, system DNS or the station.
 """
 
 from __future__ import annotations
@@ -82,6 +82,8 @@ def resolve(query: bytes, answer_ip: str, upstream: tuple[str, int], *, tcp: boo
 
 class _UDPHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
+        if self.server.allowed_client and self.client_address[0] != self.server.allowed_client:
+            return
         packet, socket = self.request
         response = resolve(packet, self.server.answer_ip, self.server.upstream)
         socket.sendto(response, self.client_address)
@@ -89,6 +91,8 @@ class _UDPHandler(socketserver.BaseRequestHandler):
 
 class _TCPHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
+        if self.server.allowed_client and self.client_address[0] != self.server.allowed_client:
+            return
         self.request.settimeout(4.0)
         try:
             while True:
@@ -116,17 +120,25 @@ class _TCPServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
-class LoopbackForwarder:
-    """UDP and TCP DNS on the same ephemeral loopback port."""
+class ForwarderServer:
+    """UDP and TCP DNS on the same explicitly selected IPv4 address and port."""
 
-    def __init__(self, answer_ip: str, upstream_ip: str, upstream_port: int = 53, listen_port: int = 0):
+    def __init__(self, answer_ip: str, upstream_ip: str, upstream_port: int = 53,
+                 listen_ip: str = "127.0.0.1", listen_port: int = 0,
+                 allowed_client: str | None = None):
         local = ipaddress.IPv4Address(answer_ip)
         remote = ipaddress.IPv4Address(upstream_ip)
+        listener = ipaddress.IPv4Address(listen_ip)
+        if listener.is_unspecified or listener.is_multicast or listener.is_reserved:
+            raise ValueError("A specific local IPv4 listener is required")
+        if not listener.is_loopback and (local != listener or allowed_client is None):
+            raise ValueError("LAN mode requires its own address and an explicit client IP")
+        client = str(ipaddress.IPv4Address(allowed_client)) if allowed_client else None
         if remote == local or not 1 <= upstream_port <= 65535:
             raise ValueError("Upstream DNS must differ from the local answer")
         if listen_port != 0 and not 1024 <= listen_port <= 65535:
             raise ValueError("A privileged local DNS port is not allowed")
-        self.udp = _UDPServer(("127.0.0.1", listen_port), _UDPHandler)
+        self.udp = _UDPServer((str(listener), listen_port), _UDPHandler)
         try:
             self.tcp = _TCPServer(self.udp.server_address, _TCPHandler)
         except BaseException:
@@ -135,13 +147,14 @@ class LoopbackForwarder:
         for server in (self.udp, self.tcp):
             server.answer_ip = str(local)
             server.upstream = (str(remote), upstream_port)
+            server.allowed_client = client
         self.threads: list[Thread] = []
 
     @property
     def port(self) -> int:
         return self.udp.server_address[1]
 
-    def __enter__(self) -> "LoopbackForwarder":
+    def __enter__(self) -> "ForwarderServer":
         for server in (self.udp, self.tcp):
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -157,14 +170,17 @@ class LoopbackForwarder:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Temporary loopback-only Quasar DNS forwarder")
+    parser = argparse.ArgumentParser(description="Temporary Quasar DNS forwarder")
     parser.add_argument("--upstream", required=True, help="IPv4-адрес обычного DNS-сервера")
+    parser.add_argument("--listen", default="127.0.0.1", help="IPv4-адрес локального интерфейса")
+    parser.add_argument("--client", help="Единственный IPv4-адрес тестового клиента (обязателен для LAN)")
     parser.add_argument("--port", type=int, default=5355)
     parser.add_argument("--seconds", type=int, default=120)
     args = parser.parse_args(argv)
     if not 1 <= args.seconds <= 600:
         parser.error("--seconds должен быть от 1 до 600")
-    with LoopbackForwarder("127.0.0.1", args.upstream, listen_port=args.port) as proxy:
+    with ForwarderServer(args.listen, args.upstream, listen_ip=args.listen,
+                         listen_port=args.port, allowed_client=args.client) as proxy:
         def stop() -> None:
             proxy.udp.shutdown()
             proxy.tcp.shutdown()
@@ -172,7 +188,7 @@ def main(argv: list[str] | None = None) -> None:
         timer = Timer(args.seconds, stop)
         timer.daemon = True
         timer.start()
-        print(f"DNS-прокси на 127.0.0.1:{proxy.port}, {args.seconds} с", flush=True)
+        print(f"DNS-прокси на {args.listen}:{proxy.port}, {args.seconds} с", flush=True)
         try:
             timer.join()
         except KeyboardInterrupt:

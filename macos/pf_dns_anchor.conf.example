@@ -1,0 +1,5 @@
+# Review-only example. Never load without replacing addresses from a live test.
+# Scope: one ordinary test Mac, DHCP DNS gateway, UDP/TCP port 53 only.
+# The DNS forwarder must first listen on 192.168.2.1:5355, with a working
+# upstream DNS outside bridge100. This file is not loaded by the application.
+rdr pass on bridge100 inet proto { udp tcp } from 192.168.2.3 to 192.168.2.1 port 53 -> 192.168.2.1 port 5355

@@ -4,7 +4,7 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
-from ota_dns_forwarder import LoopbackForwarder, UpstreamFailure, _valid_reply, resolve
+from ota_dns_forwarder import ForwarderServer, UpstreamFailure, _valid_reply, resolve
 from ota_dns_loopback import HEADER
 from test_ota_dns_loopback import query
 
@@ -53,7 +53,7 @@ class ForwarderTests(unittest.TestCase):
 
     def test_udp_and_tcp_listeners_stay_on_loopback(self):
         request = query("quasar.yandex.net")
-        with LoopbackForwarder("192.0.2.7", "127.0.0.1", 5354) as proxy:
+        with ForwarderServer("192.0.2.7", "127.0.0.1", 5354) as proxy:
             self.assertEqual(proxy.udp.server_address[0], "127.0.0.1")
             self.assertEqual(proxy.tcp.server_address[0], "127.0.0.1")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
@@ -64,6 +64,16 @@ class ForwarderTests(unittest.TestCase):
                 tcp.sendall(struct.pack("!H", len(request)) + request)
                 length = struct.unpack("!H", read_exact(tcp, 2))[0]
                 self.assertEqual(read_exact(tcp, length)[-4:], b"\xc0\x00\x02\x07")
+
+    def test_lan_listener_requires_one_client_and_high_port(self):
+        with self.assertRaises(ValueError):
+            ForwarderServer("192.168.2.1", "172.20.10.1", listen_ip="192.168.2.1")
+        with self.assertRaises(ValueError):
+            ForwarderServer("192.168.2.1", "172.20.10.1", listen_ip="0.0.0.0",
+                            allowed_client="192.168.2.3")
+        with self.assertRaises(ValueError):
+            ForwarderServer("192.168.2.1", "172.20.10.1", listen_ip="192.168.2.1",
+                            listen_port=53, allowed_client="192.168.2.3")
 
 
 if __name__ == "__main__":
