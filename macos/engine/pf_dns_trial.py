@@ -50,7 +50,7 @@ def preflight(client: str, gateway: str, port: int, run=command) -> str:
     return rule
 
 
-def trial(rule: str, seconds: int, run=command, sleep=time.sleep) -> None:
+def trial(rule: str, seconds: int, run=command, sleep=time.sleep, *, anchor: str = ANCHOR) -> None:
     if not 1 <= seconds <= 180:
         raise ValueError("Trial duration must be 1–180 seconds")
     loaded = False
@@ -59,8 +59,8 @@ def trial(rule: str, seconds: int, run=command, sleep=time.sleep) -> None:
         # A failed load might still leave a partial rule. Cleanup is scoped
         # to this anchor even if pfctl reports an error.
         loaded = True
-        run(PFCTL, "-a", ANCHOR, "-f", "-", input_text=rule)
-        active = run(PFCTL, "-a", ANCHOR, "-s", "nat")
+        run(PFCTL, "-a", anchor, "-f", "-", input_text=rule)
+        active = run(PFCTL, "-a", anchor, "-s", "nat")
         if "rdr" not in active or rule.rsplit("port ", 1)[-1].strip() not in active:
             raise RuntimeError("Loaded DNS redirect is not visible in its PF anchor")
         print(f"DNS redirect active for at most {seconds} s; Ctrl-C removes it.", flush=True)
@@ -73,10 +73,10 @@ def trial(rule: str, seconds: int, run=command, sleep=time.sleep) -> None:
     finally:
         if loaded:
             try:
-                run(PFCTL, "-a", ANCHOR, "-F", "all")
+                run(PFCTL, "-a", anchor, "-F", "all")
                 print("DNS redirect removed.", flush=True)
             except BaseException as error:
-                print(f"CLEANUP FAILED: {error}; run sudo pfctl -a {ANCHOR} -F all", flush=True)
+                print(f"CLEANUP FAILED: {error}; run sudo pfctl -a {anchor} -F all", flush=True)
                 if original_error is None:
                     raise
 
