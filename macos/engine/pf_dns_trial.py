@@ -60,6 +60,9 @@ def trial(rule: str, seconds: int, run=command, sleep=time.sleep) -> None:
         # to this anchor even if pfctl reports an error.
         loaded = True
         run(PFCTL, "-a", ANCHOR, "-f", "-", input_text=rule)
+        active = run(PFCTL, "-a", ANCHOR, "-s", "nat")
+        if "rdr" not in active or rule.rsplit("port ", 1)[-1].strip() not in active:
+            raise RuntimeError("Loaded DNS redirect is not visible in its PF anchor")
         print(f"DNS redirect active for at most {seconds} s; Ctrl-C removes it.", flush=True)
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:

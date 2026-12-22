@@ -54,13 +54,15 @@ class PfDnsTrialTests(unittest.TestCase):
 
         def run(*args, input_text=None):
             calls.append(args)
+            if args[-2:] == ("-s", "nat"):
+                return "rdr on bridge100 from 192.168.2.3 to 192.168.2.1 port = 53 -> 192.168.2.1 port 5355"
             return ""
 
         def stop(_):
             raise KeyboardInterrupt
 
         with self.assertRaises(KeyboardInterrupt):
-            trial("test rule", 30, run, stop)
+            trial("rdr pass on bridge100 port 53 -> 192.168.2.1 port 5355", 30, run, stop)
         self.assertEqual(calls[0], (PFCTL, "-a", ANCHOR, "-f", "-"))
         self.assertEqual(calls[-1], (PFCTL, "-a", ANCHOR, "-F", "all"))
 
@@ -75,6 +77,17 @@ class PfDnsTrialTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             trial("test rule", 30, run)
+        self.assertEqual(calls[-1], (PFCTL, "-a", ANCHOR, "-F", "all"))
+
+    def test_trial_removes_anchor_when_loaded_rule_is_not_visible(self):
+        calls = []
+
+        def run(*args, input_text=None):
+            calls.append(args)
+            return ""
+
+        with self.assertRaises(RuntimeError):
+            trial("rdr pass on bridge100 port 53 -> 192.168.2.1 port 5355", 30, run)
         self.assertEqual(calls[-1], (PFCTL, "-a", ANCHOR, "-F", "all"))
 
 
