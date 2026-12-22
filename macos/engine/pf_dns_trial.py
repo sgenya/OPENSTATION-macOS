@@ -7,7 +7,9 @@ enables/disables PF or touches the global ruleset. It owns one empty anchor.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -18,7 +20,7 @@ from pf_dns_plan import render
 
 ANCHOR = "com.apple/openstation-dns"
 PFCTL = "/sbin/pfctl"
-IPCONFIG = "/usr/sbin/ipconfig"
+IFCONFIG = "/sbin/ifconfig"
 
 
 def command(*args: str, input_text: str | None = None) -> str:
@@ -29,7 +31,10 @@ def command(*args: str, input_text: str | None = None) -> str:
 
 def preflight(client: str, gateway: str, port: int, run=command) -> str:
     rule = render(client, gateway, port=port)
-    if run(IPCONFIG, "getifaddr", "bridge100") != gateway:
+    interfaces = run(IFCONFIG, "bridge100")
+    addresses = {str(ipaddress.IPv4Address(match)) for match in
+                 re.findall(r"(?m)^\s*inet\s+(\d+\.\d+\.\d+\.\d+)\b", interfaces)}
+    if addresses != {gateway}:
         raise RuntimeError("bridge100 address differs from the requested gateway")
     if "Status: Enabled" not in run(PFCTL, "-s", "info"):
         raise RuntimeError("PF is not enabled by Internet Sharing")

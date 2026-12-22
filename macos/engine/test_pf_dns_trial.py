@@ -10,8 +10,8 @@ class PfDnsTrialTests(unittest.TestCase):
 
         def run(*args, input_text=None):
             calls.append((args, input_text))
-            if args[1:] == ("getifaddr", "bridge100"):
-                return "192.168.2.1"
+            if args[1:] == ("bridge100",):
+                return "bridge100: flags=8a63<UP,RUNNING>\n\tinet 192.168.2.1 netmask 0xffffff00"
             if args[-2:] == ("-s", "info"):
                 return "Status: Enabled"
             if args[-2:] == ("-s", "nat") and "-a" not in args:
@@ -27,8 +27,8 @@ class PfDnsTrialTests(unittest.TestCase):
 
     def test_preflight_rejects_existing_anchor_content(self):
         def run(*args, input_text=None):
-            if args[1:] == ("getifaddr", "bridge100"):
-                return "192.168.2.1"
+            if args[1:] == ("bridge100",):
+                return "bridge100: flags=8a63<UP,RUNNING>\n\tinet 192.168.2.1 netmask 0xffffff00"
             if args[-2:] == ("-s", "info"):
                 return "Status: Enabled"
             if "-a" not in args:
@@ -37,6 +37,17 @@ class PfDnsTrialTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             preflight("192.168.2.3", "192.168.2.1", 5355, run)
+
+    def test_preflight_rejects_wrong_bridge_address_before_pf(self):
+        calls = []
+
+        def run(*args, input_text=None):
+            calls.append(args)
+            return "bridge100: flags=8a63<UP,RUNNING>\n\tinet 192.168.3.1 netmask 0xffffff00"
+
+        with self.assertRaises(RuntimeError):
+            preflight("192.168.2.3", "192.168.2.1", 5355, run)
+        self.assertEqual(len(calls), 1)
 
     def test_trial_removes_only_own_anchor_on_interrupt(self):
         calls = []
