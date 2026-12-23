@@ -62,10 +62,10 @@ cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>OpenStation macOS</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.6.2</string>
-  <key>CFBundleVersion</key><string>9</string>
+  <key>CFBundleShortVersionString</key><string>0.6.3</string>
+  <key>CFBundleVersion</key><string>10</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>NSBluetoothAlwaysUsageDescription</key><string>Поиск станции по объявлениям Bluetooth без подключения и изменения устройства.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Поиск станции и чтение характеристик Bluetooth без изменения устройства.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

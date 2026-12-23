@@ -71,10 +71,15 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
     private var target: CBPeripheral?
     private var scanGeneration = 0
     private var probeGeneration = 0
+    private var requestedSSID = ""
+    private var identitySummary = "deviceId не прочитан"
+    private var wifiList: CBCharacteristic?
+    private var wifiListAssembler = BLEWifiListAssembler()
     private let configurationService = CBUUID(string: "664578b6-c390-42d8-956e-c1ae8b646436")
     private let connectCharacteristic = CBUUID(string: "f25d4a0d-6266-4254-943e-3e20606f2fa6")
     private let statusCharacteristic = CBUUID(string: "9879f69f-510f-4a0c-b500-79de90342997")
     private let deviceIDCharacteristic = CBUUID(string: "4276d829-46ce-4ce9-9f30-30dbb9a43724")
+    private let wifiListCharacteristic = CBUUID(string: "e985aa00-e701-4d5d-96b9-f38ae3d7ee16")
 
     override init() {
         super.init()
@@ -120,19 +125,23 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
         scanGeneration += 1
     }
 
-    func probeService() {
+    func probeService(targetSSID: String) {
         guard !scanning, !probing, candidates.count == 1,
               let peripheral = candidates.values.first else { return }
         probing = true
+        requestedSSID = targetSSID.trimmingCharacters(in: .whitespacesAndNewlines)
+        identitySummary = "deviceId не прочитан"
+        wifiList = nil
+        wifiListAssembler.reset()
         target = peripheral
         peripheral.delegate = self
         probeGeneration += 1
         let generation = probeGeneration
         status = "Подключение для чтения BLE-сервиса…"
         manager.connect(peripheral)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             guard let self, self.probing, self.probeGeneration == generation else { return }
-            self.finishProbe("Чтение BLE-сервиса превысило 12 с")
+            self.finishProbe("Чтение BLE-сервиса превысило 20 с; \(self.identitySummary)")
         }
     }
 
@@ -144,6 +153,8 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
             manager.cancelPeripheralConnection(target)
         }
         target = nil
+        wifiList = nil
+        wifiListAssembler.reset()
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -168,7 +179,7 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
             finishProbe("Сервис настройки Station Max не обнаружен")
             return
         }
-        peripheral.discoverCharacteristics([connectCharacteristic, statusCharacteristic, deviceIDCharacteristic], for: service)
+        peripheral.discoverCharacteristics([connectCharacteristic, statusCharacteristic, deviceIDCharacteristic, wifiListCharacteristic], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -182,21 +193,59 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
             finishProbe("BLE-сервис неполный; совместимость не подтверждена")
             return
         }
-        guard let identity = characteristics.first(where: { $0.uuid == deviceIDCharacteristic && $0.properties.contains(.read) }) else {
-            finishProbe("BLE-сервис найден; deviceId недоступен для чтения. Модель не подтверждена")
-            return
+        wifiList = characteristics.first(where: { $0.uuid == wifiListCharacteristic && $0.properties.contains(.read) })
+        if let identity = characteristics.first(where: { $0.uuid == deviceIDCharacteristic && $0.properties.contains(.read) }) {
+            status = "BLE-сервис найден; читаю deviceId без записи…"
+            peripheral.readValue(for: identity)
+        } else {
+            identitySummary = "deviceId недоступен для чтения"
+            readWifiList(peripheral)
         }
-        status = "BLE-сервис найден; читаю deviceId без записи…"
-        peripheral.readValue(for: identity)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard probing, peripheral == target, characteristic.uuid == deviceIDCharacteristic else { return }
-        guard error == nil, let value = characteristic.value, !value.isEmpty else {
-            finishProbe("BLE-сервис найден; deviceId прочитать не удалось")
+        guard probing, peripheral == target else { return }
+        if characteristic.uuid == deviceIDCharacteristic {
+            if error == nil, let value = characteristic.value, !value.isEmpty {
+                identitySummary = "deviceId получен (\(value.count) байт; значение скрыто)"
+            } else {
+                identitySummary = "deviceId прочитать не удалось"
+            }
+            readWifiList(peripheral)
+        } else if characteristic.uuid == wifiListCharacteristic {
+            guard error == nil, let value = characteristic.value, !value.isEmpty else {
+                finishProbe("\(identitySummary); wifiList прочитать не удалось. Совместимость не подтверждена")
+                return
+            }
+            if let assembled = wifiListAssembler.append(value) {
+                guard (try? JSONSerialization.jsonObject(with: assembled)) is [[String: Any]] else {
+                    finishProbe("\(identitySummary); wifiList имеет неизвестный формат. Совместимость не подтверждена")
+                    return
+                }
+                let network = BLESetupResponse.network(requestedSSID, in: assembled)
+                let networkSummary = requestedSSID.isEmpty ? "wifiList получен (имена скрыты)"
+                    : (network.visible ? "указанная сеть видна станции" : "указанная сеть не найдена в wifiList")
+                finishProbe("\(identitySummary); \(networkSummary). Совместимость не подтверждена")
+            } else if wifiListAssembler.buffer.count >= BLEWifiListAssembler.capacity {
+                finishProbe("\(identitySummary); wifiList превышает предел чтения")
+            } else {
+                let generation = probeGeneration
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak peripheral] in
+                    guard let self, let peripheral, self.probing, self.probeGeneration == generation,
+                          let wifiList = self.wifiList else { return }
+                    peripheral.readValue(for: wifiList)
+                }
+            }
+        }
+    }
+
+    private func readWifiList(_ peripheral: CBPeripheral) {
+        guard let wifiList else {
+            finishProbe("\(identitySummary); wifiList недоступен для чтения. Совместимость не подтверждена")
             return
         }
-        finishProbe("BLE-сервис найден; deviceId получен (\(value.count) байт, значение скрыто). Совместимость не подтверждена")
+        status = "\(identitySummary); читаю wifiList без передачи настроек…"
+        peripheral.readValue(for: wifiList)
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
@@ -362,6 +411,7 @@ final class DiscoveryModel: ObservableObject {
 struct ContentView: View {
     @StateObject private var model = DiscoveryModel()
     @StateObject private var ble = BLEDiscovery()
+    @State private var probeSSID = ""
     @State private var scanTimer: Timer?
     @State private var showingROMPicker = false
     @State private var showingOTAPicker = false
@@ -404,10 +454,12 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Button("Найти станцию по BLE") { ble.start() }
                         .disabled(ble.scanning || ble.probing)
-                    Button("Прочитать BLE-сервис") { ble.probeService() }
+                    TextField("Имя сети для проверки видимости (необязательно)", text: $probeSSID)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Прочитать BLE-сервис") { ble.probeService(targetSSID: probeSSID) }
                         .disabled(ble.scanning || ble.probing || ble.candidateCount != 1)
                     Text(ble.status)
-                    Text("Только поиск, перечень сервиса и чтение deviceId; без передачи настроек.")
+                    Text("Только поиск, чтение deviceId и wifiList; без передачи настроек. Имена найденных сетей не показываются.")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("Передача Wi-Fi станет доступна после проверки устройства и отдельного подтверждения.")
                         .font(.caption).foregroundStyle(.secondary)
