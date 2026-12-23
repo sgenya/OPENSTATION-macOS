@@ -66,8 +66,12 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
     @Published private(set) var candidateCount = 0
     @Published private(set) var scanning = false
     @Published private(set) var probing = false
+    @Published private(set) var scanSummary = ""
     private var manager: CBCentralManager!
     private var candidates = [UUID: CBPeripheral]()
+    private var discoveredBLE = Set<UUID>()
+    private var manufacturerBLE = Set<UUID>()
+    private var stationCompanyBLE = Set<UUID>()
     private var target: CBPeripheral?
     private var scanGeneration = 0
     private var probeGeneration = 0
@@ -104,7 +108,11 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
         }
         stop()
         candidates.removeAll()
+        discoveredBLE.removeAll()
+        manufacturerBLE.removeAll()
+        stationCompanyBLE.removeAll()
         candidateCount = 0
+        scanSummary = ""
         scanning = true
         status = "Пассивный поиск кандидатов Station Max (20 с)…"
         scanGeneration += 1
@@ -113,6 +121,7 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             guard let self, self.scanGeneration == generation else { return }
             self.stop()
+            self.scanSummary = "BLE-устройств: \(self.discoveredBLE.count), с данными производителя: \(self.manufacturerBLE.count), с кодом Яндекса: \(self.stationCompanyBLE.count)."
             self.status = self.candidateCount == 0
                 ? "Кандидаты Station Max по BLE не обнаружены"
                 : "Кандидатов Station Max по BLE: \(self.candidateCount). Модель и совместимость не подтверждены."
@@ -250,9 +259,13 @@ final class BLEDiscovery: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        discoveredBLE.insert(peripheral.identifier)
         guard let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
-              data.count >= 3,
-              UInt16(data[0]) | (UInt16(data[1]) << 8) == 2309,
+              data.count >= 2 else { return }
+        manufacturerBLE.insert(peripheral.identifier)
+        guard UInt16(data[0]) | (UInt16(data[1]) << 8) == 2309 else { return }
+        stationCompanyBLE.insert(peripheral.identifier)
+        guard data.count >= 3,
               data[2] == 2 else { return }
         candidates[peripheral.identifier] = peripheral
         candidateCount = candidates.count
@@ -459,6 +472,7 @@ struct ContentView: View {
                     Button("Прочитать BLE-сервис") { ble.probeService(targetSSID: probeSSID) }
                         .disabled(ble.scanning || ble.probing || ble.candidateCount != 1)
                     Text(ble.status)
+                    if !ble.scanSummary.isEmpty { Text(ble.scanSummary).font(.caption).foregroundStyle(.secondary) }
                     Text("Только поиск, чтение deviceId и wifiList; без передачи настроек. Имена найденных сетей не показываются.")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("Передача Wi-Fi станет доступна после проверки устройства и отдельного подтверждения.")
